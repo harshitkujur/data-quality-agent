@@ -11,7 +11,7 @@ from soda.scan import Scan
 
 from src import database
 from src.agent import agent_executor
-from src.notifications import send_slack_alert
+from src.notifications import send_slack_alert, send_slack_summary
 
 
 @asynccontextmanager
@@ -41,12 +41,16 @@ def run_quality_check_and_triage(table_name: str):
     for check in scan.get_checks_fail():
         failed_checks.append({
             "name": check.name,
-            "check_definition": check.definition,
+            "check_definition": check.check_cfg.source_line,  # Soda 3 checks have no .definition
             "outcome": "FAIL",
         })
 
+    summary = database.daily_summary()
+    movers = database.cost_context()
+
     if not failed_checks:
         print("✓ All data quality checks passed cleanly.")
+        send_slack_summary(table_name, summary, movers, passed=True)
         return
 
     print(f"⚠️ {len(failed_checks)} check(s) failed. Initiating AI Agent triage...")
@@ -67,6 +71,8 @@ def run_quality_check_and_triage(table_name: str):
         failed_checks=failed_checks,
         rca=final_state["root_cause_analysis"],
         remediation=final_state["remediation_plan"],
+        summary=summary,
+        movers=movers,
     )
 
 

@@ -23,7 +23,7 @@ class AgentState(TypedDict):
 
 # Groq-hosted Llama 3.3 70B for the reasoning steps
 llm = ChatGroq(
-    model="llama-3.3-70b-versatile",
+    model="openai/gpt-oss-120b",  # llama-3.3-70b-versatile was removed from Groq (404 model_not_found)
     groq_api_key=os.getenv("GROQ_API_KEY"),
     temperature=0.0,
     max_retries=2,

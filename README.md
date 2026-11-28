@@ -123,6 +123,14 @@ podman run -d --replace --name dq-agent -p 8000:8000 \
 podman logs -f dq-agent
 ```
 
+The script does steps 3 and 4 for you, and sends normal days only by default:
+
+```bash
+./startup.sh                # normal data only
+./startup.sh --defects      # inject defects on 20% of ticks
+./startup.sh --defects=0.5  # inject defects on 50% of ticks
+```
+
 Open the API docs at <http://localhost:8000/docs>.
 
 Local run without Podman (for development):

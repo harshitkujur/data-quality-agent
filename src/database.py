@@ -125,6 +125,32 @@ def cost_context() -> str:
     return "\n".join(lines)
 
 
+def daily_summary() -> dict:
+    """Latest day's total cost vs the previous day and the 14 days before it."""
+    cur = get_cursor()
+    rows = cur.execute("""
+        SELECT usage_date, sum(cost_usd) AS total
+        FROM daily_costs
+        GROUP BY usage_date
+        ORDER BY usage_date DESC
+        LIMIT 15
+    """).fetchall()
+
+    def pct(now, before):
+        return round((now - before) / before * 100, 1) if before else None
+
+    latest_date, latest = rows[0][0], float(rows[0][1] or 0)
+    prev = float(rows[1][1] or 0) if len(rows) > 1 else None
+    history = [float(t or 0) for _, t in rows[1:15]]
+    baseline = sum(history) / len(history) if history else None
+    return {
+        "usage_date": str(latest_date),
+        "latest_total": round(latest, 2),
+        "vs_prev_pct": pct(latest, prev) if prev is not None else None,
+        "vs_baseline_pct": pct(latest, baseline) if baseline else None,
+    }
+
+
 def stats() -> dict:
     cur = get_cursor()
     latest = cur.execute("SELECT max(usage_date) FROM daily_costs").fetchone()[0]
