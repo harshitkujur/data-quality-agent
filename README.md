@@ -2,7 +2,7 @@
 
 A FastAPI service that watches a daily cloud and AI-API billing table in DuckDB. It runs Soda Core data quality checks after each load. When a check fails, a LangGraph agent (Groq-hosted Llama 3.3 70B) writes a root-cause analysis and a remediation plan, then posts them to Slack.
 
-The project is a demo. The billing feed is simulated, the git context is mocked, and `config/checks.yml` is currently empty (see [Known gaps](#known-gaps)).
+The project is a demo. The billing feed is simulated, the git context is mocked, and the quality rules in `config/checks.yml` cover the defect kinds the simulator produces (see [Data quality checks](#data-quality-checks)).
 
 ---
 
@@ -61,7 +61,7 @@ The project is a demo. The billing feed is simulated, the git context is mocked,
 | Storage and simulator | `src/database.py` | Owns the single DuckDB connection, creates the table, seeds 30 days of history, generates simulated days with optional defects, computes cost context |
 | Agent | `src/agent.py` | LangGraph state machine with two LLM steps (root cause, then remediation) |
 | Alerts | `src/notifications.py` | Posts to Slack via webhook, or prints to the console when no webhook is set |
-| Quality rules | `config/checks.yml` | SodaCL checks run against `daily_costs` (empty today) |
+| Quality rules | `config/checks.yml` | SodaCL checks run against `daily_costs`: completeness, sign, duplicates, provider list, spike z-score, missing provider feed |
 | Demo client | `interactive_seeder.py` | Terminal menu that calls the HTTP API. Uses only `requests` |
 | Image | `Containerfile` | Python 3.11-slim image; DuckDB file lives on `/data` |
 
@@ -80,7 +80,7 @@ The project is a demo. The billing feed is simulated, the git context is mocked,
 ```
 data-quality-agent/
 ├── config/
-│   └── checks.yml          # SodaCL data quality checks for daily_costs (currently empty)
+│   └── checks.yml          # SodaCL data quality checks for daily_costs
 ├── src/
 │   ├── __init__.py         # (package marker, if present)
 │   ├── agent.py            # LangGraph agent: RCA + remediation with ChatGroq
@@ -250,14 +250,19 @@ scan.add_duckdb_connection(database.get_cursor())
 scan.add_sodacl_yaml_file("config/checks.yml")
 ```
 
-The checks should cover the defect kinds the simulator produces. Examples of what to write:
+The current rules, and the simulator defect each one catches:
 
-- `row_count` per day equals the expected feed count (catches `missing_feed`, `duplicate`)
-- `missing_count(cost_usd) = 0` (catches `null`)
-- `min(cost_usd) >= 0` (catches `negative`)
-- A spike check, for example day-over-day change per service below a threshold (catches `spike`)
+| Check in `checks.yml` | Type | Catches defect |
+|---|---|---|
+| `row_count > 0` | SodaCL metric | Empty load |
+| `missing_count(cost_usd) = 0` | SodaCL metric | `null` (AWS export without costs) |
+| `min(cost_usd) >= 0` | SodaCL metric | `negative` (mis-posted EC2 credit) |
+| `duplicate_count(usage_date, provider, service, project) = 0` | SodaCL metric | `duplicate` (export loaded twice) |
+| `invalid_count(provider) = 0` against `ANTHROPIC, AWS, GCP, AZURE` | SodaCL metric | Unknown provider |
+| Failed-rows query: cost z-score > 3 and cost > 1.5x the 14-day baseline, latest date only | Custom SQL | `spike` (Opus cost 12x) |
+| Failed-rows query: providers with no rows for the latest usage date | Custom SQL | `missing_feed` (GCP absent) |
 
-The file is currently empty, so every scan reports "No valid checks found" and passes.
+The spike check needs baseline history to compute a z-score. The 30-day seed provides it. Each check has a `name:` that appears in the Slack alert and the agent prompt.
 
 ---
 
@@ -331,8 +336,8 @@ Keep `.env` unless you want to rotate keys. To rotate, change the values in `.en
 | `400 seconds must be >= 5` on auto start | Use `seconds` of 5 or more |
 | `409 auto mode is already running` | Call `/demo/auto/stop` first, or check `/demo/auto/status` |
 | `ValueError` at startup mentioning auto env | `AUTO_INGEST_SECONDS` is between 1 and 4, or `AUTO_DEFECT_PROB` is outside 0 to 1 |
-| Scan says "No valid checks found" | `config/checks.yml` is empty. Add checks |
-| Triage never runs even with defects | No checks fail, because the checks file is empty (above) |
+| Scan log shows a SodaCL parse error | A check in `config/checks.yml` is malformed. The file is copied into the image at build time, so after editing it, rebuild with `podman build` and recreate the container with `--replace` |
+| Defect injected but no triage | Check the scan log: a defect that does not break any rule (for example a `spike` too small for the z-score threshold) passes. Adjust the threshold in `checks.yml` |
 | `[CONSOLE ALERT FALLBACK]` in the logs | `SLACK_WEBHOOK_URL` unset or still a placeholder. Expected in demo mode |
 | Groq errors in an auto tick | Check `GROQ_API_KEY`. The tick logs a traceback and the loop continues |
 | "database is locked" or a similar DuckDB error | Another process has the `.duckdb` file open. Stop it; only the app should touch the file |
@@ -341,7 +346,6 @@ Keep `.env` unless you want to rotate keys. To rotate, change the values in `.en
 
 ## Known gaps
 
-- `config/checks.yml` is empty. No checks run, so detection and triage never fire.
 - `mock_git_context_retriever` returns a fixed sample, not real deploy history.
 - The billing feed is simulated. There is no real cloud billing export.
 - `.env.example` is currently empty, so copy the variable names from the Configuration table.
