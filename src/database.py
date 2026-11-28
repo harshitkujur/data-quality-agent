@@ -1,6 +1,7 @@
 # src/database.py
 import os
 import random
+import threading
 from datetime import date, timedelta
 
 import duckdb
@@ -65,8 +66,16 @@ def init_db():
             cur.executemany(INSERT_SQL, _generate_day(today - timedelta(days=i)))
 
 
+_ingest_lock = threading.Lock()  # auto-mode timer and manual menu must not pick the same date
+
+
 def ingest_day(kind: str = "normal") -> dict:
     """Simulates the daily billing-export load, optionally with a defect."""
+    with _ingest_lock:
+        return _ingest_day_locked(kind)
+
+
+def _ingest_day_locked(kind: str) -> dict:
     cur = get_cursor()
     d = cur.execute("SELECT max(usage_date) + 1 FROM daily_costs").fetchone()[0]
     rows = _generate_day(d)

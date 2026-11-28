@@ -7,6 +7,7 @@ ENV PYTHONUNBUFFERED=1 \
     DUCKDB_PATH=/data/demo.duckdb
 
 COPY requirements.txt .
+RUN pip install --upgrade pip wheel "packaging>=24.0"
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY src ./src

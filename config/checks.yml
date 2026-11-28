@@ -1,0 +1,50 @@
+checks for daily_costs:
+  - row_count > 0
+
+  - missing_count(cost_usd) = 0:
+      name: "Every cost row must have a cost (billing export complete)"
+
+  - min(cost_usd) >= 0:
+      name: "Costs must not be negative (mis-posted credits/refunds)"
+
+  - duplicate_count(usage_date, provider, service, project) = 0:
+      name: "No duplicate daily cost rows (double-loaded export)"
+
+  - invalid_count(provider) = 0:
+      name: "Provider must be a known cloud/AI provider"
+      valid values: ["ANTHROPIC", "AWS", "GCP", "AZURE"]
+
+  - failed rows:
+      name: "Daily cost spike vs 14-day baseline (z-score > 3 and > 1.5x)"
+      fail query: |
+        WITH daily AS (
+          SELECT usage_date, provider, service, project, SUM(cost_usd) AS cost
+          FROM daily_costs
+          GROUP BY usage_date, provider, service, project
+        ),
+        scored AS (
+          SELECT *,
+                 AVG(cost) OVER w AS base_mean,
+                 STDDEV_SAMP(cost) OVER w AS base_std
+          FROM daily
+          WINDOW w AS (PARTITION BY provider, service, project
+                       ORDER BY usage_date ROWS BETWEEN 14 PRECEDING AND 1 PRECEDING)
+        )
+        SELECT usage_date, provider, service, project, cost, base_mean,
+               (cost - base_mean) / NULLIF(base_std, 0) AS z_score
+        FROM scored
+        WHERE usage_date = (SELECT max(usage_date) FROM daily_costs)
+          AND base_std IS NOT NULL
+          AND (cost - base_mean) / NULLIF(base_std, 0) > 3
+          AND cost > 1.5 * base_mean
+
+  - failed rows:
+      name: "Provider feed missing for latest usage date"
+      fail query: |
+        SELECT p.provider
+        FROM (SELECT DISTINCT provider FROM daily_costs) p
+        WHERE NOT EXISTS (
+          SELECT 1 FROM daily_costs c
+          WHERE c.provider = p.provider
+            AND c.usage_date = (SELECT max(usage_date) FROM daily_costs)
+        )
